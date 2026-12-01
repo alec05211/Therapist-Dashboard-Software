@@ -10,6 +10,33 @@ from database import speaker_identification as identification
 
 
 class SpeakerIdentificationTests(unittest.TestCase):
+    def test_roster_size_comes_from_participants_even_without_voice_matches(self):
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [{'id': 'primary', 'professional_name': 'Jeremy', 'profile_id': None}]
+        unresolved = [
+            {'sourceLabel': label, 'sample': {'start': 0, 'end': 2},
+             'sessionId': session, 'sessionLabel': f'Session {session}'}
+            for session in ['1', '2', '3'] for label in ['PATIENT_0', 'CLINICIAN_0']
+        ]
+        with patch.object(identification, 'list_associations', return_value=unresolved):
+            roster, unmatched = identification.list_speaker_roster(cursor, {'organization_id': 'org', 'client_id': 'client'}, 'primary')
+        self.assertEqual([(row['id'], row['sample']) for row in roster], [('client', None), ('therapist', None)])
+        self.assertEqual(unmatched, [{'id': session, 'label': f'Session {session}'} for session in ['1', '2', '3']])
+
+    def test_recorded_additional_practitioner_has_a_distinct_roster_entry(self):
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [
+            {'id': 'primary', 'professional_name': 'Jeremy', 'profile_id': 'primary-voice'},
+            {'id': 'guest', 'professional_name': 'Guest', 'profile_id': 'guest-voice'},
+        ]
+        sample = {'start': 0, 'end': 2}
+        matches = [{'role': 'therapist', 'profileId': 'guest-voice', 'sample': sample}]
+        with patch.object(identification, 'list_associations', return_value=matches):
+            roster, unmatched = identification.list_speaker_roster(cursor, {'organization_id': 'org', 'client_id': 'client'}, 'primary')
+        self.assertEqual([(row['id'], row['sample']) for row in roster],
+                         [('client', None), ('therapist', None), ('guest', sample)])
+        self.assertEqual(unmatched, [])
+
     def test_provider_roles_remain_verbatim_until_explicitly_named(self):
         labels = ['PATIENT_0', 'Clinician_0', 'PARENT_0', 'CLINICIAN_1', 'spk_0']
         names = identification.resolve_names(labels, {'PATIENT_0': 'Corrected'},

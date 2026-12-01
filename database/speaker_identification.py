@@ -81,7 +81,7 @@ def read_defaults(cursor, storage):
             'therapist': saved.get('therapist') or row.get('therapist_name')}
 
 
-def list_associations(cursor, context):
+def list_associations(cursor, context, *, include_saved_matches=False):
     cursor.execute("""SELECT transcript.id AS transcript_version_id, job.runtime_id,
             COALESCE(job.storage->>'label', 'Completed session') AS session_label,
             job.storage->>'audio_key' AS audio_key, segment.speaker_label,
@@ -122,7 +122,7 @@ def list_associations(cursor, context):
                        'name': overrides.get(label, ''),
                        'sample': sample, 'overridden': bool(overrides)})
     from database.voice_profiles import enabled
-    if not enabled():
+    if not include_saved_matches and not enabled():
         return result
 
     cursor.execute("""SELECT assignment.transcript_version_id, assignment.source_label,
@@ -146,6 +146,50 @@ def list_associations(cursor, context):
         if not previous or (not previous['sample'] and row['sample']):
             speakers[key] = row
     return list(speakers.values())
+
+
+def list_speaker_roster(cursor, context, therapist_id):
+    """Return the participant roster and recordings with unresolved speaker assignments."""
+    cursor.execute("""SELECT practitioner.id, practitioner.professional_name, voice.id AS profile_id
+        FROM app.organization_practitioners practitioner
+        JOIN app.organization_memberships membership ON membership.id=practitioner.membership_id
+        JOIN app.application_users actor ON actor.id=membership.user_id
+        LEFT JOIN app.account_voice_profiles voice ON voice.subject=actor.auth0_subject
+        WHERE practitioner.organization_id=%s AND (practitioner.id=%s OR EXISTS (
+            SELECT 1 FROM app.session_practitioner_participants participant
+            JOIN app.sessions session ON session.id=participant.session_id
+            WHERE participant.practitioner_id=practitioner.id
+              AND session.organization_id=practitioner.organization_id AND session.client_id=%s
+              AND session.status IN ('review', 'finalized')
+        ))
+        ORDER BY practitioner.professional_name, practitioner.id""",
+        (context['organization_id'], therapist_id, context['client_id']))
+    practitioners = cursor.fetchall()
+    samples = {}
+    client_sample = None
+    unmatched_recordings = {}
+    for association in list_associations(cursor, context, include_saved_matches=True):
+        if not association.get('profileId'):
+            unmatched_recordings[association['sessionId']] = association['sessionLabel']
+            continue
+        if not association['sample']:
+            continue
+        if association.get('role') == 'client' and client_sample is None:
+            client_sample = association['sample']
+        elif association.get('role') == 'therapist':
+            samples[association['profileId']] = association['sample']
+
+    roster = [{'id': 'client', 'role': 'client', 'sample': client_sample}]
+    for practitioner in practitioners:
+        primary = practitioner['id'] == therapist_id
+        roster.append({
+            'id': 'therapist' if primary else str(practitioner['id']),
+            'role': 'therapist' if primary else 'practitioner',
+            'name': practitioner['professional_name'] or 'Practitioner',
+            'sample': samples.get(str(practitioner['profile_id'])),
+        })
+    return roster, [{'id': session_id, 'label': label}
+                    for session_id, label in unmatched_recordings.items()]
 
 
 def save_associations(cursor, context, associations, actor):

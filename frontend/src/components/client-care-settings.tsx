@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { LoadingSpinner } from "@/components/loading-spinner";
 import { SettingsLayout, settingsFieldClass, type SettingsSection } from "@/components/settings-layout";
 import { ClientScheduling } from "@/components/client-scheduling";
@@ -11,7 +11,8 @@ type Section = "identification" | "scheduling" | "insurance" | "permissions" | "
 type Permission = "transcript" | "insights" | "clinicalNote" | "recordings" | "prescriptions";
 type AudioSample = { recordingUrl: string; start: number; end: number };
 type Participant = { name: string; preferredName?: string; defaultName?: string; pronouns: string; sample: AudioSample | null };
-type SpeakerAssociation = { transcriptVersionId: string; sessionId: string; sessionLabel: string; sourceLabel: string; profileId?: string; role?: "therapist" | "client"; name: string; sample: AudioSample | null; overridden: boolean; edited?: boolean };
+type SpeakerRosterEntry = { id: string; role: "client" | "therapist" | "practitioner"; name?: string; sample: AudioSample | null };
+type UnmatchedRecording = { id: string; label: string };
 
 const sections: SettingsSection[] = [
   { id: "identification", title: "Identification" },
@@ -35,12 +36,14 @@ function VolumeIcon() {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="size-4"><path strokeLinecap="round" strokeLinejoin="round" d="M11 5 6.8 8.5H3.5v7h3.3L11 19V5Z" /><path strokeLinecap="round" d="M15 9.25a4 4 0 0 1 0 5.5M17.75 6.75a7.5 7.5 0 0 1 0 10.5" /></svg>;
 }
 
-function IdentificationRow({ id, label, name, sample, playing, suggestions, placeholder, onChange, onPlay }: { id: string; label: string; name: string; sample: AudioSample | null; playing: boolean; suggestions: string[]; placeholder?: string; onChange: (name: string) => void; onPlay: () => void }) {
+function IdentificationRow({ id, label, name, sample, playing, suggestions, placeholder, onChange, onPlay }: { id: string; label: string; name: string; sample: AudioSample | null; playing: boolean; suggestions: string[]; placeholder?: string; onChange?: (name: string) => void; onPlay: () => void }) {
   return <div className="grid items-center gap-2 py-2.5 text-left sm:grid-cols-[6.5rem_minmax(0,1fr)_minmax(8rem,0.55fr)_2.5rem]">
     <div className="min-w-0 break-words text-sm font-semibold text-stone-800">{label}</div>
+    {onChange ? <>
     <label className="sr-only" htmlFor={`${id}-name`}>{label} name</label>
     <input id={`${id}-name`} list={`${id}-suggestions`} maxLength={200} placeholder={placeholder ?? "Optional display name"} value={name} onChange={(event) => onChange(event.target.value)} className={`${settingsFieldClass} mt-0 min-w-0 sm:col-span-2`} />
     <datalist id={`${id}-suggestions`}>{suggestions.map(suggestion => <option key={suggestion} value={suggestion} />)}</datalist>
+    </> : <span className="text-sm text-stone-800 sm:col-span-2">{name}</span>}
     <button type="button" onClick={onPlay} disabled={!sample} aria-label={`${playing ? "Pause" : "Play"} ${label.toLowerCase()} audio sample`} title={sample ? `${playing ? "Pause" : "Play"} a brief ${label.toLowerCase()} audio sample` : `No ${label.toLowerCase()} audio sample is available`} className={`grid size-10 place-items-center rounded-lg border border-stone-300 bg-white transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 ${sample ? `cursor-grab hover:border-stone-400 hover:bg-stone-100 active:cursor-grabbing ${playing ? "border-emerald-700 bg-emerald-50 text-emerald-800" : "text-stone-600 hover:text-stone-900"}` : "cursor-not-allowed text-stone-300"}`}><VolumeIcon /></button>
   </div>;
 }
@@ -56,13 +59,36 @@ async function responseBody(response: Response, fallback: string) {
   return body;
 }
 
+function SpeakerAssignmentWarning({ recordings }: { recordings: UnmatchedRecording[] }) {
+  const tooltipId = useId();
+  if (!recordings.length) return null;
+
+  return <div className="group relative ml-auto w-fit">
+    <button type="button" aria-label="Recordings with unmatched speakers" aria-describedby={tooltipId}
+      onClick={event => event.currentTarget.focus()}
+      className="grid size-8 cursor-grab place-items-center rounded-lg text-red-700 hover:bg-red-700/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 active:cursor-grabbing dark:text-red-400">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className="size-4">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v4m0 4h.01" />
+      </svg>
+    </button>
+    <div id={tooltipId} role="tooltip" className="invisible absolute right-0 top-full z-20 w-64 max-w-[70vw] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs leading-5 text-stone-800 opacity-0 shadow-md group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+      <p>These recordings have at least one speaker without a saved voice match.</p>
+      <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-4">
+        {recordings.map(recording => <li key={recording.id} className="break-words">{recording.label}</li>)}
+      </ul>
+    </div>
+  </div>;
+}
+
 export function ClientCareSettings({ initialSection = "identification", clientId, expandRecurring = false, onScheduleChanged }: { initialSection?: Section; clientId?: string; expandRecurring?: boolean; onScheduleChanged?: () => void }) {
   const setupSchedulingOnly = expandRecurring && initialSection === "scheduling";
   const [section, setSection] = useState<Section>(initialSection);
   const [context, setContext] = useState<{ organization_id: string; client_id: string } | null>(null);
   const [client, setClient] = useState<Participant>({ name: "", pronouns: "", sample: null });
   const [therapist, setTherapist] = useState<Participant>({ name: "", pronouns: "", sample: null });
-  const [speakers, setSpeakers] = useState<SpeakerAssociation[]>([]);
+  const [speakerRoster, setSpeakerRoster] = useState<SpeakerRosterEntry[]>([]);
+  const [unmatchedRecordings, setUnmatchedRecordings] = useState<UnmatchedRecording[]>([]);
   const [activeSample, setActiveSample] = useState<(AudioSample & { id: string }) | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const [choices, setChoices] = useState<Record<Permission, boolean>>({ transcript: false, insights: false, clinicalNote: false, recordings: false, prescriptions: false });
@@ -96,7 +122,8 @@ export function ClientCareSettings({ initialSection = "identification", clientId
         setContext({ organization_id: String(body.organization_id), client_id: String(body.client_id) });
         setClient({ name: clientBody.name, preferredName: clientBody.preferredName ?? "", defaultName: clientBody.defaultName, pronouns: clientBody.pronouns ?? "", sample: clientBody.sample ?? null });
         setTherapist({ name: therapistBody.name, preferredName: therapistBody.preferredName ?? "", defaultName: therapistBody.defaultName, pronouns: therapistBody.pronouns ?? "", sample: therapistBody.sample ?? null });
-        setSpeakers((body.speakers as SpeakerAssociation[] | undefined) ?? []);
+        setSpeakerRoster((body.speakerRoster as SpeakerRosterEntry[] | undefined) ?? []);
+        setUnmatchedRecordings((body.unmatchedRecordings as UnmatchedRecording[] | undefined) ?? []);
       })
       .catch((reason: Error) => { if (active) setIdentificationError(reason.message); })
       .finally(() => { if (active) setIdentificationLoading(false); });
@@ -117,7 +144,7 @@ export function ClientCareSettings({ initialSection = "identification", clientId
     setBusy(true); setSaved(false); setError(null);
     try {
       const response = section === "identification"
-        ? await fetch("/api/client-identification", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...context, client: { name: client.preferredName ?? "", pronouns: client.pronouns || null }, therapist: { name: therapist.preferredName ?? "", pronouns: therapist.pronouns || null }, speakers: speakers.filter(speaker => !speaker.profileId && speaker.edited).map(({ transcriptVersionId, sourceLabel, name }) => ({ transcript_version_id: transcriptVersionId, source_label: sourceLabel, name })) }) })
+        ? await fetch("/api/client-identification", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...context, client: { name: client.preferredName ?? "", pronouns: client.pronouns || null }, therapist: { name: therapist.preferredName ?? "", pronouns: therapist.pronouns || null } }) })
         : await fetch("/api/client-portal-permissions", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...context, ...Object.fromEntries(Object.entries(permissionFields).map(([key, field]) => [field, choices[key as Permission]])) }) });
       const body = await responseBody(response, "Could not save client care settings.");
       if (section === "identification") {
@@ -126,7 +153,8 @@ export function ClientCareSettings({ initialSection = "identification", clientId
         const therapistBody = body.therapist as Participant;
         setClient({ name: clientBody.name, preferredName: clientBody.preferredName ?? "", defaultName: clientBody.defaultName, pronouns: clientBody.pronouns ?? "", sample: clientBody.sample ?? null });
         setTherapist({ name: therapistBody.name, preferredName: therapistBody.preferredName ?? "", defaultName: therapistBody.defaultName, pronouns: therapistBody.pronouns ?? "", sample: therapistBody.sample ?? null });
-        setSpeakers((body.speakers as SpeakerAssociation[] | undefined) ?? []);
+        setSpeakerRoster((body.speakerRoster as SpeakerRosterEntry[] | undefined) ?? []);
+        setUnmatchedRecordings((body.unmatchedRecordings as UnmatchedRecording[] | undefined) ?? []);
       }
       setSaved(true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save client care settings."); }
@@ -162,24 +190,23 @@ export function ClientCareSettings({ initialSection = "identification", clientId
     {sectionLoading ? <LoadingSpinner label={`Loading ${section.toLowerCase()} settings…`} /> : null}
     {sectionError ? <p role="alert" className="mt-5 text-sm text-red-700">{sectionError}</p> : null}
     {sectionReady && section === "identification" ? <div className="mt-4 text-left">
-      <p className="text-sm leading-6 text-stone-600">Matched voices share a speaker row across sessions. Play a sample to hear the speaker.</p>
-      {speakers.length ? <div className="mt-4 divide-y divide-stone-200 rounded-xl border border-stone-200 px-4">
-        {speakers.map((speaker) => {
-          const id = speaker.profileId ?? `speaker-${speaker.transcriptVersionId}-${speaker.sourceLabel}`;
-          const participant = speaker.role === "therapist" ? therapist : client;
-          const label = speaker.role === "therapist" ? "Clinician1" : speaker.role === "client" ? "Patient1" : speaker.sourceLabel;
+      <SpeakerAssignmentWarning recordings={unmatchedRecordings} />
+      <div className="divide-y divide-stone-200 rounded-xl border border-stone-200 px-4">
+        {speakerRoster.map(({ id, role, name, sample }) => {
+          const participant = role === "client" ? client : role === "therapist" ? therapist : null;
+          const setParticipant = role === "client" ? setClient : setTherapist;
+          const label = role === "client" ? "Client" : role === "therapist" ? "Therapist" : "Practitioner";
           return <IdentificationRow key={id} id={id} label={label}
-            name={speaker.role ? participant.preferredName ?? "" : speaker.name} placeholder={speaker.role ? participant.defaultName ?? participant.name : undefined} sample={speaker.sample}
-            suggestions={[client.name, therapist.name].filter(Boolean)}
-            playing={activeSample?.id === id} onPlay={() => toggleSample(id, speaker.sample)}
-            onChange={(name) => {
-              if (speaker.role === "therapist") setTherapist(current => ({ ...current, preferredName: name }));
-              else if (speaker.role === "client") setClient(current => ({ ...current, preferredName: name }));
-              else setSpeakers(current => current.map(item => !item.profileId && item.sourceLabel.toUpperCase() === speaker.sourceLabel.toUpperCase() ? { ...item, name, edited: true } : item));
+            name={participant ? participant.preferredName ?? "" : name ?? ""}
+            placeholder={participant?.defaultName ?? participant?.name}
+            sample={sample} suggestions={[client.name, therapist.name].filter(Boolean)}
+            playing={activeSample?.id === id} onPlay={() => toggleSample(id, sample)}
+            onChange={participant ? (preferredName) => {
+              setParticipant(current => ({ ...current, preferredName }));
               setSaved(false);
-            }} />;
+            } : undefined} />;
         })}
-      </div> : <p className="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm text-stone-600">Speaker samples will appear after the first session finishes processing.</p>}
+      </div>
     </div> : null}
     {section === "scheduling" ? <ClientScheduling clientId={clientId} initiallyExpanded={expandRecurring} onChanged={onScheduleChanged} /> : null}
     {section === "insurance" ? <TherapistInsuranceSummary clientId={clientId} /> : null}

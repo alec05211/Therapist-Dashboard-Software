@@ -3,18 +3,16 @@
 HealthScribe's provider roles are job-local model output, not person identities.
 The provider labels remain unchanged in stored source segments and raw artifacts,
 and database-backed transcript reads present each unreviewed speaker using that
-exact provider label. Identification settings show the same label verbatim, save
-a client-scoped name for it, and apply that name to
-all existing and future transcripts in that care relationship. A later
-transcript-specific correction remains authoritative for that individual session.
+exact provider label. Existing client-scoped label names still apply to
+transcripts in that care relationship. A later transcript-specific correction
+remains authoritative for that individual session.
 
-The settings UI groups detected speakers by completed session. Each row uses the
-exact provider label, offers known relationship names as suggestions, accepts
-another participant's name, and plays
-a stored sample pointer from that exact transcript. Samples prefer the longest
-available turn and are capped at ten seconds. They use existing authorized
-recording routes; no separate audio files or voiceprints are created. These are
-listening aids for manual confirmation, not automated identity recognition.
+Identification settings show one roster row for the client, the linked
+therapist, and each additional practitioner recorded on a completed session.
+Each practitioner appears once across the client's history. A saved voice match
+can supply an audio sample for a roster row. Unresolved diarization labels stay
+in transcript review. Samples prefer the longest available turn, are capped at
+ten seconds, and use existing authorized recording routes.
 
 HealthScribe jobs request up to six speakers by default. Every distinct returned
 label—including `PATIENT_1`, `CLINICIAN_1`, or another numbered participant—is

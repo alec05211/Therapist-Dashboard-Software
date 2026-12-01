@@ -1214,7 +1214,7 @@ def update_client_portal_permissions(request: ClientPortalPermissionsRequest, au
 def read_client_identification(connection, context, actor_user_id):
     with connection.cursor() as cursor:
         cursor.execute("""SELECT client.display_name AS client_name,
-                practitioner.professional_name AS therapist_name
+                practitioner.professional_name AS therapist_name, practitioner.id AS therapist_id
             FROM app.clients client
             JOIN app.client_therapist_access access
               ON access.client_id=client.id AND access.organization_id=client.organization_id
@@ -1233,10 +1233,12 @@ def read_client_identification(connection, context, actor_user_id):
         saved = {row["participant_role"]: row for row in cursor.fetchall()}
         client_name = saved.get("client", {}).get("display_name") or relationship["client_name"] or "Client"
         therapist_name = saved.get("therapist", {}).get("display_name") or relationship["therapist_name"] or "Therapist"
-        speakers = speaker_identification.list_associations(cursor, context)
+        speaker_roster, unmatched_recordings = speaker_identification.list_speaker_roster(
+            cursor, context, relationship["therapist_id"])
     return {**context,
         "client": {"name": client_name, "preferredName": saved.get("client", {}).get("display_name") or "", "defaultName": relationship["client_name"] or "Client", "pronouns": saved.get("client", {}).get("pronouns"), "sample": None},
-        "therapist": {"name": therapist_name, "preferredName": saved.get("therapist", {}).get("display_name") or "", "defaultName": relationship["therapist_name"] or "Therapist", "pronouns": saved.get("therapist", {}).get("pronouns"), "sample": None}, "speakers": speakers}
+        "therapist": {"name": therapist_name, "preferredName": saved.get("therapist", {}).get("display_name") or "", "defaultName": relationship["therapist_name"] or "Therapist", "pronouns": saved.get("therapist", {}).get("pronouns"), "sample": None},
+        "speakerRoster": speaker_roster, "unmatchedRecordings": unmatched_recordings}
 
 
 @app.get("/client-identification")
