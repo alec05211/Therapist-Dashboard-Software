@@ -6,6 +6,7 @@ import { CollapsibleContentPanel } from "@/components/collapsible-content-panel"
 import { TextLoadingSkeleton } from "@/components/text-loading-skeleton";
 import { ApiError, api } from "@/lib/api";
 import type { BriefEvidence, ClientJourneyEntry, InsightsRefreshStatus, LongitudinalRecordContext, PersistedInsightSnapshot, TranscriptListItem } from "@/lib/types";
+import { shouldReduceMotion } from "@/lib/appearance-preferences";
 
 type Props = {
   onViewEvidence: (evidence: BriefEvidence) => void;
@@ -269,7 +270,7 @@ function ThemeRecurrence({ themes, sessions, onViewEvidence }: { themes: Insight
     const direction = currentOffset > previousOffset.current ? -1 : 1;
     const changed = currentOffset !== previousOffset.current;
     previousOffset.current = currentOffset;
-    if (!changed || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!changed || shouldReduceMotion()) return;
     const animations = Array.from(matrix.current?.querySelectorAll<HTMLElement>("[data-recurrence-column]") ?? []).map(column => column.animate([
       { transform: `translateX(${direction * 10}px)`, opacity: 0.4 },
       { transform: "translateX(0)", opacity: 1 },

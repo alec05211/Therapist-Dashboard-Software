@@ -4,6 +4,7 @@ import { TranscriptScrollReader } from "@/components/session-review/transcript-s
 import { ClinicalNote } from "@/components/session-review/clinical-note";
 import type { ClientJourneyEntry, LongitudinalRecordContext, Transcript, TranscriptListItem } from "@/lib/types";
 import { FloatingQuoteInspector, useQuoteProposals } from "@/components/session-review/quote-review";
+import { shouldReduceMotion } from "@/lib/appearance-preferences";
 
 type Props = {
   transcript: Transcript | null;
@@ -81,7 +82,7 @@ export function TranscriptViewer({ transcript, recordContext, sessionId, readOnl
       if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) return;
       container.scrollBy({
         top: bounds.top < viewport.top ? bounds.top - viewport.top : bounds.bottom - viewport.bottom,
-        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+        behavior: shouldReduceMotion() ? "auto" : "smooth",
       });
     });
     return () => window.cancelAnimationFrame(frame);

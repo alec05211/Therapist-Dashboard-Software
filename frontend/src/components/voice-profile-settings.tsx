@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import styles from "./voice-profile-settings.module.css";
+import { shouldReduceMotion } from "@/lib/appearance-preferences";
 
 type Profile = { available: boolean; enrolled: boolean; playable: boolean };
 const prompt = "Today I am taking a moment to record my voice. The morning was quiet, and a gentle breeze moved through the trees. I picked up a blue notebook, opened the window, and thought about the week ahead. Some days are busy, while others leave more room to pause. I am speaking naturally, at a comfortable pace, just as I would in an ordinary conversation.";
 const button = "cursor-grab px-3 py-2 text-sm transition-colors hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-emerald-700 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50";
 
-function PlayIcon({ playing }: { playing: boolean }) {
-  if (playing) return <span aria-hidden="true" className={styles.activity}><span /><span /><span /></span>;
+function PlayIcon({ playing, levels }: { playing: boolean; levels: [number, number, number] }) {
+  if (playing) return <span aria-hidden="true" className={styles.activity}>{levels.map((level, index) => <span key={index} style={{ transform: `scaleY(${level})` }} />)}</span>;
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="size-4 shrink-0"><path d="m7 4 14 8-14 8z" /></svg>;
 }
 
@@ -20,6 +21,7 @@ export function VoiceProfileSettings() {
   const [seconds, setSeconds] = useState(0);
   const [preview, setPreview] = useState("");
   const [playing, setPlaying] = useState(false);
+  const [levels, setLevels] = useState<[number, number, number]>([0.25, 0.25, 0.25]);
   const [audioVersion, setAudioVersion] = useState(0);
   const [openDialog, setOpenDialog] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -28,6 +30,10 @@ export function VoiceProfileSettings() {
   const audio = useRef<HTMLAudioElement>(null);
   const recordingBlob = useRef<Blob | null>(null);
   const pending = useRef(false);
+  const audioContext = useRef<AudioContext | null>(null);
+  const audioSource = useRef<MediaElementAudioSourceNode | null>(null);
+  const analyser = useRef<AnalyserNode | null>(null);
+  const meterFrame = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -43,6 +49,10 @@ export function VoiceProfileSettings() {
   }, []);
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  useEffect(() => () => {
+    if (meterFrame.current !== null) window.cancelAnimationFrame(meterFrame.current);
+    void audioContext.current?.close();
+  }, []);
   useEffect(() => {
     if (!recording) return;
     const timer = window.setInterval(() => setSeconds(value => value + 1), 1000);
@@ -126,16 +136,63 @@ export function VoiceProfileSettings() {
     if (!audio.current) return;
     if (playing) audio.current.pause();
     else {
-      try { await audio.current.play(); }
+      try {
+        if (!audioContext.current) audioContext.current = new AudioContext();
+        if (!analyser.current) {
+          analyser.current = audioContext.current.createAnalyser();
+          analyser.current.fftSize = 256;
+          analyser.current.smoothingTimeConstant = 0.78;
+          audioSource.current = audioContext.current.createMediaElementSource(audio.current);
+          audioSource.current.connect(analyser.current);
+          analyser.current.connect(audioContext.current.destination);
+        }
+        await audioContext.current.resume();
+        await audio.current.play();
+      }
       catch { setError("The voice sample could not be played."); }
     }
+  }
+
+  function stopMeter() {
+    if (meterFrame.current !== null) window.cancelAnimationFrame(meterFrame.current);
+    meterFrame.current = null;
+    setLevels([0.25, 0.25, 0.25]);
+  }
+
+  function startMeter() {
+    const meter = analyser.current;
+    const context = audioContext.current;
+    if (!meter || !context) return;
+    if (shouldReduceMotion()) {
+      setLevels([0.45, 0.75, 0.55]);
+      return;
+    }
+    const data = new Uint8Array(meter.frequencyBinCount);
+    const averageBand = (fromHz: number, toHz: number) => {
+      const nyquist = context.sampleRate / 2;
+      const start = Math.max(0, Math.floor(fromHz / nyquist * data.length));
+      const end = Math.min(data.length, Math.ceil(toHz / nyquist * data.length));
+      let total = 0;
+      for (let index = start; index < end; index++) total += data[index];
+      return end > start ? total / (end - start) : 0;
+    };
+    const draw = () => {
+      meter.getByteFrequencyData(data);
+      setLevels([
+        Math.min(1, 0.18 + averageBand(80, 350) / 180),
+        Math.min(1, 0.18 + averageBand(350, 1200) / 180),
+        Math.min(1, 0.18 + averageBand(1200, 4000) / 180),
+      ]);
+      meterFrame.current = window.requestAnimationFrame(draw);
+    };
+    draw();
   }
 
   return <div>
     <div className="flex w-full items-stretch overflow-hidden rounded-xl border border-stone-300 bg-stone-50 text-stone-800">
       {profile?.enrolled ? <>
         <button type="button" className={`${button} flex min-w-0 flex-1 items-center gap-2 text-left`} disabled={busy || !profile.playable} onClick={() => void togglePlayback()} aria-pressed={playing} aria-label={playing ? "Pause voice identity sample" : "Play voice identity sample"}>
-          <PlayIcon playing={playing} /><span>Voice identity established</span>
+          <PlayIcon playing={playing} levels={levels} /><span>Voice identity established</span>
         </button>
         <button type="button" className={`${button} border-l border-stone-300`} disabled={busy || !profile.available} onClick={open}>Re-record</button>
         <button type="button" className={`${button} border-l border-stone-300 hover:bg-red-50 hover:text-red-700`} disabled={busy} onClick={() => void save(true)} aria-label="Delete voice identity" title="Delete voice identity">
@@ -146,7 +203,7 @@ export function VoiceProfileSettings() {
     {profile && !profile.available && <p className="mt-2 text-sm text-stone-600">Voice enrollment is currently unavailable.</p>}
     {busy && <p className="mt-2 text-sm text-stone-600" role="status">Processing voice identity…</p>}
     {error && !openDialog && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
-    <audio key={audioVersion} ref={audio} src={profile?.playable ? "/api/account/voice-profile/audio" : undefined} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />
+    <audio ref={audio} src={profile?.playable ? `/api/account/voice-profile/audio?v=${audioVersion}` : undefined} preload="none" onPlay={() => { setPlaying(true); startMeter(); }} onPause={() => { setPlaying(false); stopMeter(); }} onEnded={() => { setPlaying(false); stopMeter(); }} />
     <dialog ref={dialog} aria-labelledby="voice-title" onCancel={event => { event.preventDefault(); close(); }} onClose={() => { stream.current?.getTracks().forEach(track => track.stop()); }} className="m-auto w-[min(92vw,520px)] rounded-2xl border border-stone-300 bg-stone-50 p-6 text-stone-900 shadow-xl backdrop:bg-black/40">
       <h2 id="voice-title" className="text-lg font-semibold">Establish your voice identity</h2>
       <p className="mt-2 text-sm text-stone-600">Find a quiet place and read aloud in your normal speaking voice. Record about 20–30 seconds with only you speaking.</p>
