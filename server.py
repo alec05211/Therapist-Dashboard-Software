@@ -32,6 +32,7 @@ from database import client_operations
 from database import client_assistant
 from database import synthesis_refresh
 from database import client_diagnostics
+from database import practice_settings
 from database.clinical_synthesis_worker import process_one as process_one_clinical_synthesis
 from database.scheduling import available_recurring_slots, next_recurring_occurrence, recurring_occurrences
 from database.longitudinal_records import InsightEvidence, InsightItem, LongitudinalRecordRepository
@@ -46,6 +47,7 @@ app.include_router(document_workflow.router)
 app.include_router(insurance_cards.router)
 app.include_router(client_operations.router)
 app.include_router(client_assistant.router)
+app.include_router(practice_settings.router)
 # Kept explicit so Uvicorn's local reload watcher reloads the application
 # boundary when authentication behavior changes during development.
 load_dotenv(Path(__file__).with_name(".env"))

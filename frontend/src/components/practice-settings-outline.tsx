@@ -1,104 +1,179 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { SettingsLayout, type SettingsSection } from "@/components/settings-layout";
+import Image from "next/image";
+import Link from "next/link";
+import { useEffect, useState, type FormEvent } from "react";
+import { SettingsLayout, settingsFieldClass } from "@/components/settings-layout";
 
-type PracticeSection = SettingsSection & {
-  introduction: string;
-  groups: Array<{ title: string; description: string; items: string[]; note?: ReactNode }>;
+type Membership = { id: string; name: string; role: string; status: "active" | "invited" };
+type Member = Membership & { hasPhoto: boolean; isPractitioner: boolean };
+type Settings = { name: string; canManage: boolean; members: Member[] };
+
+const sections = [
+  { id: "identity", title: "Practice identity" },
+  { id: "team", title: "Team & access" },
+];
+const roles: Record<string, string> = {
+  owner: "Practice Admin",
+  administrator: "Practice Admin",
+  therapist: "Therapist",
+  scheduler: "Scheduler",
+  billing: "Billing",
 };
+const actionClass = "cursor-grab rounded-lg bg-[var(--accent-strong)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-strong-hover)] active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-60";
 
-const sampleMembers = [
-  { name: "Priya Raman", role: "Practice Admin · Therapist", photoPosition: "left" },
-  { name: "Jordan Ellis", role: "Supervisory Therapist", photoPosition: "center" },
-  { name: "Maya Chen", role: "Therapist", photoPosition: "right" },
-  { name: "Alex Rivera", role: "Practice Admin", photoPosition: null },
-];
+async function request<T>(path: string, signal?: AbortSignal, options?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/practice${path}`, { cache: "no-store", signal, ...options });
+  if (!response.ok) {
+    throw new Error(response.status === 401 ? "Sign in to open Practice Settings." : "Practice settings could not be updated or loaded. Please try again.");
+  }
+  return response.json();
+}
 
-const sections: PracticeSection[] = [
-  { id: "overview", title: "Overview", introduction: "The essentials for operating a solo practice today and adding a team later.", groups: [
-    { title: "Practice workspace", description: "One organization contains the operational settings for this practice.", items: ["Practice profile and public presence", "Services, locations, and appointment types", "Team roles and client-specific access"] },
-    { title: "Setup path", description: "A suggested order for turning this outline into a working practice.", items: ["Complete practice identity", "Define services and availability", "Configure intake and consent", "Connect billing and review security"] },
-  ] },
-  { id: "identity", title: "Practice identity", introduction: "How the practice appears to clients, staff, and in generated documents.", groups: [
-    { title: "Profile", description: "Core business and contact information.", items: ["Practice name and logo", "Phone, email, website, and timezone", "Business address and service locations"] },
-    { title: "Public presence", description: "Information used for future discovery and intake.", items: ["Practice description and specialties", "Populations served and languages", "New-client availability and referral preferences"] },
-  ] },
-  { id: "verification", title: "Practice verification", introduction: "Keep a record of the legal practice connected to this workspace.", groups: [
-    { title: "Practice record", description: "Record the details used for verification and when they were checked.", items: ["Legal and trade names", "Issuing jurisdiction and authority", "Official license or registration record", "Verification status and date"] },
-    { title: "Authorization evidence", description: "Limit access to authorized practice admins and reviewers.", items: ["Record of who authorized the first Practice Admin", "Supporting documents when required for review"] },
-  ] },
-  { id: "services", title: "Services & locations", introduction: "Define what the practice offers and where care can take place.", groups: [
-    { title: "Services", description: "Reusable defaults for scheduling and billing.", items: ["Individual, couples, family, and group offerings", "Default duration and fee", "In-person, phone, or telehealth delivery"] },
-    { title: "Locations", description: "Places associated with appointments.", items: ["Office locations and accessibility details", "Telehealth availability by jurisdiction", "Location-specific hours and instructions"] },
-  ] },
-  { id: "team", title: "Team & access", introduction: "Keep operational authority separate from access to clinical records.", groups: [
-    { title: "Practice roles", description: "Members can hold more than one role in this practice.", items: ["Practice Admin manages settings and membership", "Therapist manages assigned care", "Supervisory Therapist can access care through an authorized supervision relationship"] },
-    { title: "Invitations", description: "The first authorized admin can invite teammates by email.", items: ["Choose practice roles when inviting someone", "Review pending invitations and revoke or resend them"] },
-    { title: "Clinical access", description: "Practice membership alone never opens a client record.", items: ["Primary or collaborating therapist assignment", "Explicit supervision relationship", "Time-limited coverage and access revocation"], note: <p className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-sm leading-6 text-emerald-900">Administrators manage the practice environment. They receive clinical access only when they are also an authorized practitioner on that client’s care team.</p> },
-  ] },
-  { id: "scheduling", title: "Scheduling", introduction: "Practice-wide scheduling rules with personal availability owned by each therapist.", groups: [
-    { title: "Appointment defaults", description: "Shared choices for consistent scheduling.", items: ["Appointment types and durations", "Cancellation and no-show policies", "Reminder timing and delivery channels"] },
-    { title: "Availability", description: "Working hours and calendar behavior.", items: ["Regular availability and blocked time", "Minimum notice and booking horizon", "Calendar integration and conflict handling"] },
-  ] },
-  { id: "intake", title: "Intake & consent", introduction: "Guide a prospective client into an appropriately consented care relationship.", groups: [
-    { title: "Intake flow", description: "Define the path from inquiry to active client.", items: ["Inquiry and consultation stages", "Intake forms and required documents", "Therapist matching and acceptance"] },
-    { title: "Consent", description: "Make sensitive-data expectations explicit.", items: ["Practice and privacy acknowledgements", "Recording and transcription consent", "Client portal and information-sharing choices"] },
-  ] },
-  { id: "billing", title: "Billing & insurance", introduction: "A future home for the financial defaults of the practice.", groups: [
-    { title: "Rates and payments", description: "Defaults that can be adjusted for an individual care relationship.", items: ["Service rates and sliding-scale arrangements", "Invoices, statements, receipts, and balances", "Payment processor and payout configuration"] },
-    { title: "Insurance", description: "Operational support without exposing clinical material unnecessarily.", items: ["Payer and credentialing information", "Service and diagnosis-code workflows", "Claims, remittance, and client responsibility"] },
-  ] },
-  { id: "clinical", title: "Clinical workflow", introduction: "Organization defaults that support, but never replace, clinician judgment.", groups: [
-    { title: "Session records", description: "Defaults for creating and reviewing sensitive session material.", items: ["Recording and transcription defaults", "Draft clinical-note templates", "Finalization and amendment workflow"] },
-    { title: "Client sharing", description: "Therapists retain control of client-facing clinical materials.", items: ["Transcript and recording playback", "Clinical Note and Insights visibility", "Permission dependencies and revocation"] },
-  ] },
-  { id: "security", title: "Data & security", introduction: "Organization-wide safeguards and accountable administrative actions.", groups: [
-    { title: "Data governance", description: "Policies to define before use with real therapy sessions.", items: ["Retention, deletion, and legal-hold expectations", "Export and practice-transition procedures", "Vendor and data-processing boundaries"] },
-    { title: "Security", description: "Controls reserved for owners and authorized administrators.", items: ["Authentication and active-session policy", "Audit history and permission changes", "Integrations, ownership transfer, and practice closure"] },
-  ] },
-];
+function MemberRow({ member, organizationId }: { member: Member; organizationId: string }) {
+  const [photoFailed, setPhotoFailed] = useState(false);
+  const initials = member.name.split(/\s+/).slice(0, 2).map(part => part[0]).join("");
+  const role = roles[member.role] ?? member.role;
+  return <li className="flex items-center gap-3 px-4 py-2.5">
+    <span aria-hidden="true" className="relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--accent-surface)] text-xs font-semibold text-[var(--accent-text)]">
+      {member.hasPhoto && !photoFailed
+        ? <Image src={`/api/practice/${organizationId}/members/${member.id}/photo`} alt="" fill sizes="40px" unoptimized className="object-cover" onError={() => setPhotoFailed(true)} />
+        : initials}
+    </span>
+    <span className="min-w-0">
+      <span className="block break-words text-sm font-semibold text-stone-900">{member.name}</span>
+      <span className="block text-xs text-[var(--text-muted)]">{member.isPractitioner && member.role !== "therapist" ? `${role} · Therapist` : role}</span>
+    </span>
+  </li>;
+}
 
 export function PracticeSettingsOutline() {
-  const [activeSection, setActiveSection] = useState("overview");
-  const active = sections.find(section => section.id === activeSection) ?? sections[0];
+  const [memberships, setMemberships] = useState<Membership[] | null>(null);
+  const [organizationId, setOrganizationId] = useState("");
+  const [activeSection, setActiveSection] = useState("team");
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  return <main className="mx-auto w-[min(94vw,1120px)] py-10">
-    <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-      <div><p className="text-sm font-semibold text-emerald-800">Practice settings preview</p><h1 className="mt-1 text-3xl font-semibold tracking-tight text-stone-900">Practice</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-stone-600">A launch pad for the operational controls that belong to the practice rather than one client relationship.</p></div>
-      <div className="rounded-xl border border-stone-300 bg-white px-4 py-3 text-right shadow-sm"><p className="text-xs font-medium uppercase tracking-[0.12em] text-stone-500">Sample access</p><p className="mt-1 text-sm font-semibold text-stone-900">Practice Admin · Therapist</p></div>
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ memberships: Membership[] }>("/memberships", controller.signal)
+      .then(result => {
+        setMemberships(result.memberships);
+        setOrganizationId(result.memberships.find(item => item.status === "active")?.id ?? "");
+      })
+      .catch(error => { if (!controller.signal.aborted) setError(error.message); });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!organizationId) return;
+    const controller = new AbortController();
+    request<Settings>(`/${organizationId}/settings`, controller.signal)
+      .then(result => { setSettings(result); setName(result.name); })
+      .catch(error => { if (!controller.signal.aborted) setError(error.message); });
+    return () => controller.abort();
+  }, [organizationId]);
+
+  function selectOrganization(id: string) {
+    if (id === organizationId) return;
+    setSettings(null);
+    setError("");
+    setNotice("");
+    setOrganizationId(id);
+  }
+
+  async function acceptInvitation(invitation: Membership) {
+    setBusy(true);
+    setError("");
+    try {
+      await request(`/${invitation.id}/accept`, undefined, { method: "POST" });
+      setMemberships(items => items?.map(item => item.id === invitation.id ? { ...item, status: "active" } : item) ?? null);
+      selectOrganization(invitation.id);
+      setNotice(`You joined ${invitation.name}.`);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await request<{ name: string }>(`/${organizationId}/settings`, undefined, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      setName(result.name);
+      setSettings(current => current ? { ...current, name: result.name } : current);
+      setMemberships(items => items?.map(item => item.id === organizationId ? { ...item, name: result.name } : item) ?? null);
+      setNotice("Practice name saved.");
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeMemberships = memberships?.filter(item => item.status === "active") ?? [];
+  const invitations = memberships?.filter(item => item.status === "invited") ?? [];
+  const members = settings?.members.filter(member => member.status === "active") ?? [];
+  const pending = settings?.members.filter(member => member.status === "invited") ?? [];
+
+  return <main className="mx-auto w-[min(94vw,1120px)] py-8 sm:py-10">
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+      <h1 className="text-3xl font-semibold tracking-tight text-stone-900">{settings?.name ?? "Practice Settings"}</h1>
+      {activeMemberships.length > 1 && <label className="text-sm text-stone-700">
+        Practice
+        <select value={organizationId} disabled={busy} onChange={event => selectOrganization(event.target.value)} className={`${settingsFieldClass} cursor-grab active:cursor-grabbing`}>
+          {activeMemberships.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>}
     </div>
 
-    <SettingsLayout sections={sections} activeSection={active.id} onSelect={setActiveSection} navigationLabel="Practice setting sections" headingLevel="h2">
-      <p className="mt-2 text-sm leading-6 text-stone-600">{active.introduction}</p>
-      {active.id === "team" && <section className="mt-5 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
-          <h3 className="text-sm font-semibold text-stone-900">Practice members</h3>
-          <p className="text-xs text-[var(--text-muted)]">Sample roster</p>
-        </div>
-        <ul className="divide-y divide-[var(--border)]">
-          {sampleMembers.map(member => <li key={member.name} className="flex items-center gap-3 px-4 py-2.5">
-            <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--accent-surface)] text-xs font-semibold text-[var(--accent-text)]"
-              style={member.photoPosition ? { backgroundImage: "url('/practice-team-preview.webp')", backgroundPosition: member.photoPosition, backgroundSize: "300% 100%" } : undefined}>
-              {!member.photoPosition && member.name.split(" ").map(part => part[0]).join("")}
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-stone-900">{member.name}</span>
-              <span className="block text-xs text-[var(--text-muted)]">{member.role}</span>
-            </span>
-          </li>)}
-        </ul>
-      </section>}
-      <div className="mt-6 space-y-4">
-        {active.groups.map(group => <section key={group.title} className="rounded-xl border border-stone-300 bg-stone-50 p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold text-stone-900">{group.title}</h3><p className="mt-1 text-sm leading-6 text-stone-600">{group.description}</p></div><span className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-stone-600">Outline</span></div>
-          <ul className="mt-4 divide-y divide-stone-200 border-y border-stone-200">
-            {group.items.map(item => <li key={item} className="flex items-center gap-3 py-3 text-sm text-stone-800"><span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-800" />{item}</li>)}
+    {error && <p role="alert" className="mb-4 text-sm text-red-700">{error} {!memberships && <Link href="/auth/login?returnTo=/practice" className="cursor-grab underline active:cursor-grabbing">Sign in</Link>}</p>}
+    {notice && <p role="status" className="mb-4 text-sm text-[var(--accent-text)]">{notice}</p>}
+    {!error && (!memberships || (organizationId && !settings)) && <p role="status" className="text-sm text-[var(--text-muted)]">Loading practice settings…</p>}
+    {memberships?.length === 0 && <p className="text-sm text-[var(--text-muted)]">You don’t have a practice membership yet.</p>}
+
+    {invitations.length > 0 && <section className="mb-5 divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+      <h2 className="px-4 py-3 text-sm font-semibold">Practice invitations</h2>
+      {invitations.map(invitation => <div key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div><p className="text-sm font-medium">{invitation.name}</p><p className="text-xs text-[var(--text-muted)]">{roles[invitation.role]}</p></div>
+        <button type="button" disabled={busy} className={actionClass} onClick={() => void acceptInvitation(invitation)}>Accept invitation</button>
+      </div>)}
+    </section>}
+
+    {settings && <SettingsLayout sections={sections} activeSection={activeSection} onSelect={setActiveSection} navigationLabel="Practice setting sections">
+      {activeSection === "identity" ? <form onSubmit={saveName} className="mt-4 max-w-md">
+        <label className="text-sm font-medium text-stone-900">
+          Practice name
+          {settings.canManage
+            ? <input value={name} onChange={event => setName(event.target.value)} required maxLength={160} className={settingsFieldClass} />
+            : <span className="mt-1 block font-normal">{settings.name}</span>}
+        </label>
+        {settings.canManage && <button type="submit" disabled={busy || !name.trim() || name.trim() === settings.name} className={`${actionClass} mt-4`}>Save practice name</button>}
+      </form> : <div className="mt-4 space-y-4">
+        <section className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
+          <h3 className="border-b border-[var(--border)] px-4 py-3 text-sm font-semibold">Practice members</h3>
+          <ul className="divide-y divide-[var(--border)]">
+            {members.map(member => <MemberRow key={member.id} member={member} organizationId={organizationId} />)}
           </ul>
-          {group.note}
-        </section>)}
-      </div>
-      <p className="mt-6 text-xs leading-5 text-stone-500">Concept interface only. These controls are not connected to persisted practice settings yet.</p>
-    </SettingsLayout>
+        </section>
+        {settings.canManage && <section className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
+          <h3 className="border-b border-[var(--border)] px-4 py-3 text-sm font-semibold">Pending invitations</h3>
+          {pending.length ? <ul className="divide-y divide-[var(--border)]">
+            {pending.map(member => <MemberRow key={member.id} member={member} organizationId={organizationId} />)}
+          </ul> : <p className="px-4 py-3 text-sm text-[var(--text-muted)]">No pending invitations.</p>}
+        </section>}
+      </div>}
+    </SettingsLayout>}
   </main>;
 }
