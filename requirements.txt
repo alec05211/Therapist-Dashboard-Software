@@ -1,4 +1,6 @@
 fastapi
+# FastAPI 0.165.1 telemetry uses the positional logger API removed in 1.46.
+opentelemetry-api>=1.45.3,<1.46
 uvicorn[standard]
 python-multipart
 python-dotenv
