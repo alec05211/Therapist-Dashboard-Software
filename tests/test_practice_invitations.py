@@ -4,8 +4,11 @@ import io
 import json
 import unittest
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
-from database.practice_settings import verified_practice_email
+from fastapi import HTTPException
+
+from database.practice_settings import accept_email_invitation, verified_practice_email
 from server import inbox
 
 
@@ -39,3 +42,33 @@ class PracticeInvitationTests(unittest.TestCase):
         self.assertEqual(result["role"], "unregistered")
         self.assertEqual(result["unreadCount"], 1)
         self.assertEqual(result["practiceInvitations"], invitations)
+
+    def test_unfinished_client_setup_does_not_block_joining_as_therapist(self):
+        registration = {"id": "draft-registration", "status": "pending"}
+        result, cursor = self.accept_with_registration(registration)
+        self.assertEqual(result, {"accepted": True})
+        statements = cursor.execute.call_args_list
+        self.assertTrue(any("SET status = 'deactivated', discoverable = false" in call.args[0]
+                            and call.args[1] == ("draft-registration",) for call in statements))
+        self.assertTrue(any("INSERT INTO app.organization_practitioners" in call.args[0] for call in statements))
+
+    def test_connected_client_cannot_join_as_therapist_with_same_sign_in(self):
+        with self.assertRaises(HTTPException) as raised:
+            self.accept_with_registration({"id": "connected-registration", "status": "connected"})
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("connected client profile", raised.exception.detail)
+
+    def accept_with_registration(self, registration):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [
+            {"organization_id": "practice", "invitee_name": "Test Therapist",
+             "accepted_at": None, "accepted_by_user_id": None},
+            registration, None, {"id": "actor"}, {"id": "membership"},
+        ]
+        with patch("database.practice_settings.validate_access_token", return_value={"sub": "auth0|invitee"}), \
+                patch("database.practice_settings.verified_practice_email", return_value="invitee@example.com"), \
+                patch("database.practice_settings.connect", return_value=connection):
+            result = accept_email_invitation(UUID(int=1), "Bearer test-token")
+        return result, cursor

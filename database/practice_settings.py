@@ -214,19 +214,32 @@ def accept_email_invitation(invitation_id: UUID, authorization: str | None = Hea
         invitation = cursor.fetchone()
         if not invitation:
             raise HTTPException(404, "Practice invitation not found.")
+        # An unfinished client registration grants no care access. Lock it
+        # before checking for a linked portal so a concurrent client invitation
+        # cannot connect the identity while it is joining as a therapist.
+        cursor.execute("""SELECT id, status FROM app.client_account_registrations
+            WHERE auth0_subject = %s FOR UPDATE""", (subject,))
+        registration = cursor.fetchone()
+        cursor.execute("SELECT 1 FROM app.client_portal_accounts WHERE auth0_subject = %s", (subject,))
+        if cursor.fetchone() or (registration and registration["status"] == "connected"):
+            raise HTTPException(409, "This sign-in already has a connected client profile. Use a therapist sign-in to join the practice.")
+
         cursor.execute("""INSERT INTO app.application_users (auth0_subject, email, display_name)
-            SELECT %s, %s, %s
-            WHERE NOT EXISTS (SELECT 1 FROM app.client_portal_accounts WHERE auth0_subject = %s)
-              AND NOT EXISTS (SELECT 1 FROM app.client_account_registrations WHERE auth0_subject = %s)
-            ON CONFLICT (auth0_subject) DO NOTHING""",
-            (subject, email, invitation["invitee_name"], subject, subject))
+            VALUES (%s, %s, %s) ON CONFLICT (auth0_subject) DO NOTHING""",
+            (subject, email, invitation["invitee_name"]))
         cursor.execute("SELECT id FROM app.application_users WHERE auth0_subject = %s AND status = 'active' FOR UPDATE",
                        (subject,))
         actor = cursor.fetchone()
-        if not actor or (invitation["accepted_by_user_id"] and invitation["accepted_by_user_id"] != actor["id"]):
-            raise HTTPException(403, "This account cannot accept the practice invitation.")
+        if not actor:
+            raise HTTPException(403, "This therapist account is inactive. Ask your practice administrator to review your access.")
+        if invitation["accepted_by_user_id"] and invitation["accepted_by_user_id"] != actor["id"]:
+            raise HTTPException(409, "This invitation was already accepted by another sign-in.")
         if invitation["accepted_at"]:
             return {"accepted": True}
+
+        if registration and registration["status"] == "pending":
+            cursor.execute("""UPDATE app.client_account_registrations
+                SET status = 'deactivated', discoverable = false WHERE id = %s""", (registration["id"],))
 
         cursor.execute("""INSERT INTO app.organization_memberships (organization_id, user_id, role, status)
             VALUES (%s, %s, 'therapist', 'active')
