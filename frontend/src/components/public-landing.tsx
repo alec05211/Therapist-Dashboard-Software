@@ -230,6 +230,7 @@ export function PublicLanding() {
         <div aria-hidden="true" className="absolute -right-24 bottom-10 z-0 size-80 rounded-full border border-[var(--border)] opacity-50 sm:size-[30rem]" />
         <div className="relative z-20 mx-auto grid w-full max-w-[1240px] items-center gap-14 lg:grid-cols-[0.9fr_1.1fr] lg:gap-16">
           <div>
+            <Link href="/practice/setup" className="mb-5 inline-flex cursor-grab rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-4 py-2 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-surface-hover)] active:cursor-grabbing">Connect your practice</Link>
             <h1 className="landing-thread-copy max-w-[740px] text-5xl font-semibold leading-[1.02] tracking-[-0.035em] text-stone-900 sm:text-6xl lg:text-[4.6rem]">
               See the full course of care. Carry the right context forward.
             </h1>
@@ -449,6 +450,9 @@ export function PublicLanding() {
         <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-2 text-xs text-stone-500 sm:flex-row sm:items-center sm:justify-between">
           <p className="font-semibold text-stone-700">Therapist Sidekick</p>
           <p>Clinical support, not clinical replacement.</p>
+          <nav aria-label="For practices">
+            <Link href="/practice/setup" className="cursor-grab font-semibold text-[var(--accent-text)] underline underline-offset-4 active:cursor-grabbing">Connect your practice</Link>
+          </nav>
         </div>
       </footer>
     </main>
