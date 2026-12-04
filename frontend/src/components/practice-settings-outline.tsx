@@ -7,11 +7,59 @@ import { SettingsLayout, settingsFieldClass } from "@/components/settings-layout
 
 type Membership = { id: string; name: string; role: string; status: "active" | "invited" };
 type Member = Membership & { hasPhoto: boolean; isPractitioner: boolean };
-type Settings = { name: string; canManage: boolean; members: Member[] };
+type Preferences = Record<string, string>;
+type Settings = { name: string; canManage: boolean; members: Member[]; preferences: Preferences };
 
-const sections = [
-  { id: "identity", title: "Practice identity" },
+type PracticeSection = {
+  id: string;
+  title: string;
+  adminOnly?: boolean;
+  description?: string;
+  fields?: { name: string; label: string; type?: "email" | "tel" | "url" | "textarea"; placeholder?: string }[];
+};
+
+const sections: PracticeSection[] = [
+  { id: "identity", title: "Practice identity", fields: [
+    { name: "contact_email", label: "Practice email", type: "email" },
+    { name: "phone", label: "Practice phone", type: "tel" },
+    { name: "website", label: "Website", type: "url" },
+    { name: "time_zone", label: "Time zone", placeholder: "America/New_York" },
+  ] },
   { id: "team", title: "Team & access" },
+  { id: "services", title: "Services & locations", description: "Saved for the team to reference when setting up appointments.", fields: [
+    { name: "services", label: "Services and session lengths", type: "textarea" },
+    { name: "locations", label: "Office locations and accessibility", type: "textarea" },
+    { name: "telehealth", label: "Telehealth availability", type: "textarea" },
+  ] },
+  { id: "scheduling", title: "Scheduling", description: "Record shared policies for staff. The calendar still uses each clinician’s configured availability.", fields: [
+    { name: "booking_notice", label: "Booking notice" },
+    { name: "cancellation_policy", label: "Cancellation and no-show policy", type: "textarea" },
+    { name: "reminder_preferences", label: "Reminder timing and channels", type: "textarea" },
+  ] },
+  { id: "intake", title: "Intake & consent", description: "Keep your intake and consent requirements in one place for staff to reference.", fields: [
+    { name: "intake_contact", label: "Intake contact email", type: "email" },
+    { name: "intake_forms", label: "Required intake forms", type: "textarea" },
+    { name: "consent_templates", label: "Consent requirements and templates", type: "textarea" },
+  ] },
+  { id: "verification", title: "Practice verification", adminOnly: true, description: "Record the practice’s legal identity and official source for future review.", fields: [
+    { name: "legal_name", label: "Legal name" },
+    { name: "jurisdiction", label: "Issuing jurisdiction" },
+    { name: "registry_reference", label: "License or registration number" },
+    { name: "registry_url", label: "Official registry link", type: "url" },
+  ] },
+  { id: "billing", title: "Billing & insurance", description: "Reference details for staff handling billing and insurance.", fields: [
+    { name: "billing_contact", label: "Billing contact email", type: "email" },
+    { name: "default_fees", label: "Default fees", type: "textarea" },
+    { name: "insurance_plans", label: "Accepted insurance plans", type: "textarea" },
+  ] },
+  { id: "clinical", title: "Clinical workflow", description: "Record templates and guidance for clinicians to use in their own workflows.", fields: [
+    { name: "documentation_templates", label: "Documentation templates", type: "textarea" },
+    { name: "recording_consent", label: "Recording consent guidance", type: "textarea" },
+  ] },
+  { id: "security", title: "Data & security", adminOnly: true, description: "Document your policies for administrators. Retention and access are enforced by their existing workflows.", fields: [
+    { name: "security_contact", label: "Security contact email", type: "email" },
+    { name: "retention_policy", label: "Records retention policy", type: "textarea" },
+  ] },
 ];
 const roles: Record<string, string> = {
   owner: "Practice Admin",
@@ -25,7 +73,10 @@ const actionClass = "cursor-grab rounded-lg bg-[var(--accent-strong)] px-4 py-2 
 async function request<T>(path: string, signal?: AbortSignal, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api/practice${path}`, { cache: "no-store", signal, ...options });
   if (!response.ok) {
-    throw new Error(response.status === 401 ? "Sign in to open Practice Settings." : "Practice settings could not be updated or loaded. Please try again.");
+    const body = await response.json().catch(() => null);
+    const detail = Array.isArray(body?.detail) ? body.detail[0]?.msg : body?.detail;
+    throw new Error(response.status === 401 ? "Sign in to open Practice Settings." :
+      typeof detail === "string" ? detail : "Practice settings could not be updated or loaded. Please try again.");
   }
   return response.json();
 }
@@ -53,6 +104,7 @@ export function PracticeSettingsOutline() {
   const [activeSection, setActiveSection] = useState("team");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [name, setName] = useState("");
+  const [draft, setDraft] = useState<Preferences>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -72,7 +124,7 @@ export function PracticeSettingsOutline() {
     if (!organizationId) return;
     const controller = new AbortController();
     request<Settings>(`/${organizationId}/settings`, controller.signal)
-      .then(result => { setSettings(result); setName(result.name); })
+      .then(result => { setSettings(result); setName(result.name); setDraft(result.preferences ?? {}); })
       .catch(error => { if (!controller.signal.aborted) setError(error.message); });
     return () => controller.abort();
   }, [organizationId]);
@@ -80,6 +132,7 @@ export function PracticeSettingsOutline() {
   function selectOrganization(id: string) {
     if (id === organizationId) return;
     setSettings(null);
+    setActiveSection("team");
     setError("");
     setNotice("");
     setOrganizationId(id);
@@ -122,10 +175,58 @@ export function PracticeSettingsOutline() {
     }
   }
 
+  async function savePreferences(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const preferences = Object.fromEntries(
+        [...new FormData(event.currentTarget)].filter(([key, value]) => value !== (settings?.preferences?.[key] ?? "")),
+      );
+      const result = await request<{ preferences: Preferences }>(`/${organizationId}/preferences`, undefined, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(preferences),
+      });
+      setSettings(current => current ? { ...current, preferences: { ...current.preferences, ...result.preferences } } : current);
+      setDraft(current => ({ ...current, ...result.preferences }));
+      setNotice("Settings saved.");
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function inviteTherapist(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await request(`/${organizationId}/invitations`, undefined, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+      });
+      form.reset();
+      setNotice("Invitation added to the therapist’s Inbox.");
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const activeMemberships = memberships?.filter(item => item.status === "active") ?? [];
   const invitations = memberships?.filter(item => item.status === "invited") ?? [];
   const members = settings?.members.filter(member => member.status === "active") ?? [];
-  const pending = settings?.members.filter(member => member.status === "invited") ?? [];
+  const visibleSections = sections.filter(section => !section.adminOnly || settings?.canManage);
+  const section = visibleSections.find(section => section.id === activeSection);
+  const fields = section?.fields ?? [];
+  const preferencesChanged = fields.some(field => (draft[field.name] ?? "") !== (settings?.preferences?.[field.name] ?? ""));
 
   return <main className="mx-auto w-[min(94vw,1120px)] py-8 sm:py-10">
     <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
@@ -151,8 +252,8 @@ export function PracticeSettingsOutline() {
       </div>)}
     </section>}
 
-    {settings && <SettingsLayout sections={sections} activeSection={activeSection} onSelect={setActiveSection} navigationLabel="Practice setting sections">
-      {activeSection === "identity" ? <form onSubmit={saveName} className="mt-4 max-w-md">
+    {settings && <SettingsLayout sections={visibleSections} activeSection={activeSection} onSelect={setActiveSection} navigationLabel="Practice setting sections">
+      {activeSection === "identity" && <form onSubmit={saveName} className="mt-4 max-w-md">
         <label className="text-sm font-medium text-stone-900">
           Practice name
           {settings.canManage
@@ -160,19 +261,44 @@ export function PracticeSettingsOutline() {
             : <span className="mt-1 block font-normal">{settings.name}</span>}
         </label>
         {settings.canManage && <button type="submit" disabled={busy || !name.trim() || name.trim() === settings.name} className={`${actionClass} mt-4`}>Save practice name</button>}
-      </form> : <div className="mt-4 space-y-4">
+      </form>}
+      {fields.length > 0 && <form onSubmit={savePreferences} className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4">
+        {section?.description && <p className="mb-4 text-sm text-[var(--text-muted)]">{section.description}</p>}
+        <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2">
+          {fields.map(field => {
+            const input = {
+              name: field.name, value: draft[field.name] ?? "", placeholder: field.placeholder,
+              maxLength: 1600, readOnly: !settings.canManage, className: settingsFieldClass,
+              onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+                setDraft(current => ({ ...current, [field.name]: event.target.value }));
+                setNotice("");
+              },
+            };
+            return <label key={field.name} className={`min-w-0 text-sm font-medium text-stone-900 ${field.type === "textarea" ? "sm:col-span-2" : ""}`}>
+              {field.label}
+              {!settings.canManage ? <span className="mt-1 block whitespace-pre-wrap break-words font-normal text-[var(--text-muted)]">{input.value || "—"}</span>
+                : field.type === "textarea" ? <textarea {...input} rows={2} /> : <input {...input} type={field.type ?? "text"} />}
+            </label>;
+          })}
+        </fieldset>
+        {settings.canManage && <button type="submit" disabled={busy || !preferencesChanged} className={`${actionClass} mt-4`}>Save settings</button>}
+      </form>}
+      {activeSection === "team" && <div className="mt-4 space-y-4">
         <section className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
           <h3 className="border-b border-[var(--border)] px-4 py-3 text-sm font-semibold">Practice members</h3>
           <ul className="divide-y divide-[var(--border)]">
             {members.map(member => <MemberRow key={member.id} member={member} organizationId={organizationId} />)}
           </ul>
         </section>
-        {settings.canManage && <section className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
-          <h3 className="border-b border-[var(--border)] px-4 py-3 text-sm font-semibold">Pending invitations</h3>
-          {pending.length ? <ul className="divide-y divide-[var(--border)]">
-            {pending.map(member => <MemberRow key={member.id} member={member} organizationId={organizationId} />)}
-          </ul> : <p className="px-4 py-3 text-sm text-[var(--text-muted)]">No pending invitations.</p>}
-        </section>}
+        {settings.canManage && <form onSubmit={inviteTherapist} className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4">
+          <h3 className="text-sm font-semibold">Invite a therapist</h3>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">The invitation appears in the Inbox for the account with this verified sign-in email.</p>
+          <fieldset disabled={busy} className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="text-sm font-medium">Full name<input name="name" required maxLength={160} className={settingsFieldClass} /></label>
+            <label className="text-sm font-medium">Sign-in email<input name="email" type="email" required maxLength={254} className={settingsFieldClass} /></label>
+          </fieldset>
+          <button type="submit" disabled={busy} className={`${actionClass} mt-4`}>Invite therapist</button>
+        </form>}
       </div>}
     </SettingsLayout>}
   </main>;

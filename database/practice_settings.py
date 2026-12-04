@@ -1,10 +1,15 @@
 """Practice account, invitations and directory scoped to organization membership."""
 
+from re import fullmatch
+from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from database.auth import validate_access_token
 from database.connection import connect
@@ -27,6 +32,84 @@ class PracticeName(BaseModel):
         return name.strip()
 
 
+PreferenceText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1600)]
+
+
+class PracticePreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contact_email: PreferenceText = ""
+    phone: PreferenceText = ""
+    website: PreferenceText = ""
+    time_zone: PreferenceText = ""
+    services: PreferenceText = ""
+    locations: PreferenceText = ""
+    telehealth: PreferenceText = ""
+    booking_notice: PreferenceText = ""
+    cancellation_policy: PreferenceText = ""
+    reminder_preferences: PreferenceText = ""
+    intake_contact: PreferenceText = ""
+    intake_forms: PreferenceText = ""
+    consent_templates: PreferenceText = ""
+    legal_name: PreferenceText = ""
+    jurisdiction: PreferenceText = ""
+    registry_reference: PreferenceText = ""
+    registry_url: PreferenceText = ""
+    billing_contact: PreferenceText = ""
+    default_fees: PreferenceText = ""
+    insurance_plans: PreferenceText = ""
+    documentation_templates: PreferenceText = ""
+    recording_consent: PreferenceText = ""
+    retention_policy: PreferenceText = ""
+    security_contact: PreferenceText = ""
+
+    @field_validator("contact_email", "intake_contact", "billing_contact", "security_contact")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return normalize_email(value) if value else value
+
+    @field_validator("website", "registry_url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        if value:
+            url = urlsplit(value)
+            if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password:
+                raise ValueError("Enter a complete website address.")
+        return value
+
+    @field_validator("time_zone")
+    @classmethod
+    def validate_time_zone(cls, value: str) -> str:
+        if value:
+            try:
+                ZoneInfo(value)
+            except (ValueError, ZoneInfoNotFoundError) as exc:
+                raise ValueError("Enter a time zone such as America/New_York.") from exc
+        return value
+
+
+PRIVATE_PREFERENCES = {
+    "legal_name", "jurisdiction", "registry_reference", "registry_url",
+    "retention_policy", "security_contact",
+}
+
+
+def normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if len(email) > 254 or not fullmatch(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+", email):
+        raise ValueError("Enter a valid email address.")
+    return email
+
+
+class TherapistInvitation(PracticeName):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+
 @router.get("/memberships")
 def practice_memberships(authorization: str | None = Header(default=None)):
     subject = validate_access_token(authorization)["sub"]
@@ -43,7 +126,8 @@ def practice_memberships(authorization: str | None = Header(default=None)):
 
 
 def require_member(cursor, organization_id: UUID, subject: str):
-    cursor.execute(f"""SELECT membership.role, organization.name
+    cursor.execute(f"""SELECT membership.role, organization.name, actor.id AS actor_id,
+            organization.settings->'preferences' AS preferences
         FROM app.organization_memberships membership
         JOIN app.application_users actor ON actor.id = membership.user_id
         JOIN app.organizations organization ON organization.id = membership.organization_id
@@ -107,7 +191,13 @@ def practice_settings(organization_id: UUID, authorization: str | None = Header(
                   )
                 ORDER BY invitation.invitee_name""", (organization_id,))
             members.extend(cursor.fetchall())
-        return {**membership, "canManage": can_manage, "members": members}
+        stored = membership["preferences"] or {}
+        preferences = {
+            key: value for key, value in stored.items()
+            if key in PracticePreferences.model_fields and (can_manage or key not in PRIVATE_PREFERENCES)
+        } if isinstance(stored, dict) else {}
+        return {"name": membership["name"], "role": membership["role"], "canManage": can_manage,
+                "members": members, "preferences": preferences}
 
 
 @router.put("/{organization_id}/settings")
@@ -124,6 +214,56 @@ def rename_practice(organization_id: UUID, request: PracticeName, authorization:
         if not cursor.rowcount:
             raise HTTPException(404, "Practice not found.")
     return {"name": request.name}
+
+
+@router.put("/{organization_id}/preferences")
+def save_practice_preferences(organization_id: UUID, request: PracticePreferences,
+                              authorization: str | None = Header(default=None)):
+    subject = validate_access_token(authorization)["sub"]
+    changes = request.model_dump(exclude_unset=True)
+    with connect() as connection, connection.cursor() as cursor:
+        cursor.execute(f"""UPDATE app.organizations organization
+            SET settings = jsonb_set(
+                settings, '{{preferences}}',
+                CASE WHEN jsonb_typeof(settings->'preferences') = 'object'
+                     THEN settings->'preferences' ELSE '{{}}'::jsonb END || %s, true
+            )
+            FROM app.organization_memberships membership, app.application_users actor
+            WHERE organization.id = %s AND organization.id = membership.organization_id
+              AND organization.status = 'active' AND membership.user_id = actor.id
+              AND actor.auth0_subject = %s AND actor.status = 'active'
+              AND membership.role IN ('owner', 'administrator') AND {ACTIVE_MEMBERSHIP}""",
+            (Jsonb(changes), organization_id, subject))
+        if not cursor.rowcount:
+            raise HTTPException(404, "Practice not found.")
+    return {"preferences": changes}
+
+
+@router.post("/{organization_id}/invitations", status_code=201)
+def invite_therapist(organization_id: UUID, request: TherapistInvitation,
+                     authorization: str | None = Header(default=None)):
+    subject = validate_access_token(authorization)["sub"]
+    with connect() as connection, connection.cursor() as cursor:
+        membership = require_member(cursor, organization_id, subject)
+        if membership["role"] not in ("owner", "administrator"):
+            raise HTTPException(403, "A practice administrator must send therapist invitations.")
+        cursor.execute(f"""SELECT 1 FROM app.organization_memberships membership
+            JOIN app.application_users actor ON actor.id = membership.user_id
+            LEFT JOIN app.organization_practitioners practitioner ON practitioner.membership_id = membership.id
+            WHERE membership.organization_id = %s AND actor.status = 'active'
+              AND (lower(actor.email) = %s OR lower(practitioner.contact_email) = %s)
+              AND (({ACTIVE_MEMBERSHIP}) OR membership.status = 'invited')""",
+            (organization_id, request.email, request.email))
+        if cursor.fetchone():
+            raise HTTPException(409, "This therapist is already a member or has an invitation.")
+        cursor.execute("""INSERT INTO app.practice_email_invitations
+            (organization_id, invited_by_user_id, email, invitee_name)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (organization_id, email) DO NOTHING RETURNING id""",
+            (organization_id, membership["actor_id"], request.email, request.name))
+        if not cursor.fetchone():
+            raise HTTPException(409, "An invitation already exists for this email address.")
+    return {"invited": True}
 
 
 @router.get("/{organization_id}/members/{member_id}/photo")
