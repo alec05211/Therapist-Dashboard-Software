@@ -434,6 +434,7 @@ def invite_registered_client(registration_id: UUID, authorization: str | None = 
 def inbox(authorization: str | None = Header(default=None)):
     claims = validate_access_token(authorization)
     with connect() as connection, connection.cursor() as cursor:
+        practice_invitations = practice_settings.inbox_invitations(connection, authorization, claims["sub"])
         cursor.execute("""SELECT practitioner.id
             FROM app.application_users actor
             JOIN app.organization_memberships membership ON membership.user_id=actor.id
@@ -457,7 +458,7 @@ def inbox(authorization: str | None = Header(default=None)):
                 WHERE auth0_subject=%s""", (claims["sub"],))
             registration = cursor.fetchone()
             if not registration:
-                return {"role": "unregistered", "unreadCount": 0, "invitations": []}
+                return {"role": "unregistered", "unreadCount": len(practice_invitations), "invitations": [], "practiceInvitations": practice_invitations}
             cursor.execute("""SELECT invitation.id, invitation.status, invitation.created_at,
                        COALESCE(practitioner.professional_name, 'Your therapist') AS counterpart_name,
                        NULL::text AS counterpart_email, organization.name AS organization_name
@@ -469,8 +470,8 @@ def inbox(authorization: str | None = Header(default=None)):
             rows = cursor.fetchall()
             role = "client" if registration["status"] == "connected" else "client_pending"
     invitations = [{**row, "id": str(row["id"]), "created_at": row["created_at"].isoformat()} for row in rows]
-    return {"role": role, "unreadCount": sum(row["status"] == "pending" for row in rows) if role in ("client", "client_pending") else 0,
-            "invitations": invitations}
+    return {"role": role, "unreadCount": len(practice_invitations) + (sum(row["status"] == "pending" for row in rows) if role in ("client", "client_pending") else 0),
+            "invitations": invitations, "practiceInvitations": practice_invitations}
 
 
 @app.post("/inbox/invitations/{invitation_id}")
